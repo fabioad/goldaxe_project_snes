@@ -23,7 +23,10 @@
 .DEFINE SFNOVO $1D74
 .DEFINE SGR    $1D76
 .DEFINE SBYT   $1D78
+.DEFINE SFQ    $1D7A            ; blocos por vez nesta chamada
+.DEFINE SFLM   $1D7C            ; so envia se houver ao menos isto de espaco no anel
 .DEFINE NANEL  340
+.DEFINE SFFOLGA 80              ; com isto na fila (uns 10 quadros), o resto vai no tempo ocioso
 .DEFINE BMUS   $7F00
 .DEFINE BSPC   $F50000
 .DEFINE SOMT   $F48000
@@ -119,17 +122,41 @@ so_fila:
         jsr so_comando
         bra so_fila
 so_fluxo:
+        lda #14                ; o fluxo gasta menos de 10 blocos por quadro
+        sta.w SFQ
+        lda #NANEL-24-SFFOLGA
+        sta.w SFLM
         jsr fluxo
         lda.w SMF
         beq +
+        lda.b BRANCO           ; com a tela acesa a musica vai quase toda no tempo ocioso
+        beq so_pouco
         lda #85
-        jsr carrega
+        bra so_mus
+so_pouco:
+        lda #48
+so_mus: jsr carrega
 +       plb
         rts
 
-; enquanto espera, adianta a musica (qualquer DBR)
+; enquanto espera, adianta o fluxo e a musica (qualquer DBR)
 som_ocio:
-        lda.l $7E0000+SMF
+        lda.l $7E0000+SFN
+        beq oc_mus
+        lda.l $7E0000+SFC
+        cmp #6
+        bcc oc_mus
+        phb
+        pea $0000
+        plb
+        plb
+        lda #6
+        sta.w SFQ
+        sta.w SFLM
+        jsr fluxo
+        plb
+        rts
+oc_mus: lda.l $7E0000+SMF
         beq +
         phb
         pea $0000
@@ -149,7 +176,13 @@ so_comando:
         beq sc_fluxo
         cmp #3
         beq sc_musica
+        cmp #4
+        beq sc_cala
         rts
+sc_cala:                       ; para a musica, mesmo que ainda esteja em carga
+        stz.w SMF
+        lda #6
+        jmp som_msg
 sc_efeito:
         lda.l SOMT+1,x         ; alterna as vozes 6 e 7
         and #$00FF
@@ -361,7 +394,11 @@ fl_envia:
         lda.w SFN
         bne +
         rts
-+       lda #28                ; ate 28 blocos por vez, sem passar do fim do anel
++       lda.w SFC
+        cmp.w SFLM
+        bcs +
+        rts
++       lda.w SFQ              ; ate SFQ blocos por vez, sem passar do fim do anel
         cmp.w SFC
         bcc +
         lda.w SFC
@@ -433,7 +470,14 @@ fl_envia:
 +       sta.w SFP
         lda.w SFNOVO
         beq fl_ret
-        stz.w SFNOVO
+        lda.w SFN              ; comeca a tocar com 28 blocos no anel
+        beq +
+        lda.w SFC
+        cmp #NANEL-24-28+1
+        bcs fl_ret
++       stz.w SFNOVO
+        lda.b TIQUE
+        sta.w SFT
         lda #4
         jmp som_msg
 fl_ret: rts

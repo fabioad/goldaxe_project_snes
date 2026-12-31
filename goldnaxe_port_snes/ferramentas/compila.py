@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Monta a ROM de SNES (SA-1) de Golden Axe a partir da ROM 68000 original.
 
-Uso: compila.py [saida.sfc] [maincpu.bin]      (sem maincpu.bin, le ../game/goldnaxe.zip)
+Uso: compila.py [saida.sfc] [maincpu.bin]      (sem maincpu.bin, le ../game/goldnaxe.zip e poe o menu)
 GA_OBJ = pasta de trabalho; GA_SOM=1 refaz o som em vez de usar dados/som.bin.gz (pede o modulo ymfm)"""
 import os, re, struct, subprocess, sys
 AQUI = os.path.dirname(os.path.abspath(__file__)); BASE = os.path.dirname(AQUI); RAIZ = os.path.dirname(BASE)
 sys.path.insert(0, AQUI)
-import graficos, gzip, hashlib, pickle
+import demo, graficos, gzip, hashlib, menu, pickle, sega
 from asm816 import monta
 OBJD = os.environ.setdefault('GA_OBJ', BASE + '/obj'); os.makedirs(OBJD, exist_ok=True)
 BIN = RAIZ + '/lib/devkitsnes/bin/'
@@ -38,7 +38,7 @@ def som_pronto():
 
 def traduz(rom68):
     """traducao 68000 -> 65816 (demorada): refeita so quando as ferramentas mudam"""
-    h = hashlib.md5(b''.join(open(f'{AQUI}/{n}', 'rb').read() for n in ('analise.py', 'tradutor.py', 'ganchos.py', 'asm816.py')) + open(rom68, 'rb').read()).hexdigest()
+    h = hashlib.md5(b''.join(open(f'{AQUI}/{n}', 'rb').read() for n in ('analise.py', 'tradutor.py', 'ganchos.py', 'asm816.py', 'sega.py', 'menu.py', 'tyris.py')) + open(sega.DADOS, 'rb').read() + open(rom68, 'rb').read()).hexdigest()
     arq = OBJD + '/traduzido.pkl'
     if os.path.exists(arq):
         d = pickle.load(open(arq, 'rb'))
@@ -56,7 +56,10 @@ def main(rom68, saida):
     base = {'L_400': 0xC10000, 'L_2F60': 0xC10000, 'NENT': len(ents), 'TABL': TABL, 'TABB': TABB, 'BIND': BIND}
     CG = OBJD + '/graf.pkl'
     if not os.path.exists(CG): pickle.dump(graficos.gera(), open(CG, 'wb'))
-    blocos, defs = pickle.load(open(CG, 'rb')); base.update(defs)
+    blocos, defs, remendos = pickle.load(open(CG, 'rb')); base.update(defs)
+    CD = OBJD + '/demo.pkl'
+    if not os.path.exists(CD): pickle.dump(demo.blocos(), open(CD, 'wb'))
+    bdemo, mdemo, defs = pickle.load(open(CD, 'rb')); base.update(defs)
     _, sim = wla(base)
 
     def ext(l):
@@ -67,6 +70,8 @@ def main(rom68, saida):
     b0, sim2 = wla(base); assert all(sim[k] == sim2[k] for k in sim if k.startswith('rt_'))
     R = bytearray(b'\xff' * 0x400000); R[:0xC000] = b0[:0xC000]
     for b, c in cod.items(): R[(b - 0xC0) << 16:((b - 0xC0) << 16) + len(c)] = c
+    prog = bytearray(prog)
+    for a, x in remendos: prog[a:a + len(x)] = x                         # telas refeitas para 256 pontos
     img = bytearray(0x80000); img[0::2] = prog[1::2]; img[1::2] = prog[0::2]
     for i, e in enumerate(ents):
         struct.pack_into('<H', R, (BIND - 0xC0 << 16) + e, i); struct.pack_into('<H', R, (TABL & 0x3FFFFF) + 2 * i, rot[e] & 0xFFFF); struct.pack_into('<H', R, (TABB & 0x3FFFFF) + 2 * i, rot[e] >> 16)
@@ -76,6 +81,10 @@ def main(rom68, saida):
     else: blocos = blocos + som_pronto()
     R[0x80000:0x100000] = img
     for e, x in blocos: o = e & 0x3FFFFF; assert set(R[o:o + len(x)]) <= {255}, hex(e); R[o:o + len(x)] = x
+    sega.som(R)
+    # demonstracoes e final: bloco 4 = mapas, blocos 5-7 = D0-FF com os graficos encolhidos
+    R += mdemo.ljust(0x100000, b'\xff') + R[0x100000:]
+    for e, x in bdemo: o = 0x400000 + (e & 0x3FFFFF); R[o:o + len(x)] = x
     # soma de verificacao
     struct.pack_into('<HH', R, 0x7FDC, 0xFFFF, 0); s = sum(R) & 0xFFFF; struct.pack_into('<HH', R, 0x7FDC, s ^ 0xFFFF, s)
     open(saida, 'wb').write(R)
@@ -93,5 +102,5 @@ if __name__ == '__main__':
     if len(sys.argv) > 2: rom68 = sys.argv[2]
     else:
         from s16_romset import load_set
-        rom68 = OBJD + '/maincpu.bin'; open(rom68, 'wb').write(bytes(load_set()[1]['maincpu']))
+        rom68 = OBJD + '/maincpu.bin'; open(rom68, 'wb').write(menu.aplica(load_set()[1]['maincpu']))
     main(rom68, saida)
