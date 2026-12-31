@@ -6,17 +6,19 @@
   cores   conversao das cores: 2 x 256 palavras
   sprites quadros recortados em celulas 16x16 4bpp, gravadas aos pares (256 bytes: 2 metades de cima, 2 de baixo)
   texto   512 caracteres 3bpp -> 2bpp com o trio de pens escolhido em dados/texto_trios.json
+  retratos  os 3 da barra de energia, 16x16 4bpp, nas cores da paleta de sprite do proprio personagem: 3 x 128 bytes
 """
 import json, os, struct, sys
 import numpy as np
 AQUI = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, AQUI + '/../../tools')
 from ga_dados import Rom, N_QUADROS
-import telas
+import telas, tyris
 
 B_TILES, B_CEL, B_DIR, B_FONTE = 0xD4, 0xDC, 0xF3, 0xF4                  # primeiros bancos de cada bloco
+B_PAG = 0xC0                                                             # banco da pagina 0 das celulas
 B_OPACO, DIST, CORT = (0xC5, 0xC6, 0xC7, 0xFF), 0xC0E000, 0xC0DC00
 N_TILES, N_OPACO, N_VAZIO = 0xF58000, 0xD3C000, 0x4C00                   # tiles 4C00-4FFF, que a placa nao tem (telas refeitas)
-VAGOS = ((0xF49000, 0xF50000), (0xFE9D00, 0xFF0000))   # celulas dos quadros novos
+VAGOS = ((0xF49000, 0xF50000), (0xFE9D00, 0xFF0000), (0xF43200, 0xF44000), (0xD37E00, 0xD3BC00), (0xCBED00, 0xCC0000), (0xF3F000, 0xF40000), (0xF42600, 0xF43000))   # celulas dos quadros novos (compila.py confere que estao livres)
 
 
 def planos(px, n):
@@ -55,8 +57,9 @@ def melhor_corte(m):
     return best
 
 
-def sprites(R, novos, apel):
-    cel = bytearray(); reg = bytearray(b'\0\0'); idx = []; feitos = {}; vagos = [list(v) for v in VAGOS]; soltos = []
+def sprites(R, novos, apel, fim=B_DIR << 16, vagos=VAGOS):
+    """as celulas dos quadros novos vao depois das do fliperama, ate 'fim', e o que nao couber, em 'vagos'"""
+    cel = bytearray(); reg = bytearray(b'\0\0'); idx = []; feitos = {}; vagos = [list(v) for v in vagos]; soltos = []
     for n in range(N_QUADROS + len(novos)):
         end = -n if n >= N_QUADROS or n in apel else R.quadro_info(n)[1]
         if n in apel: idx.append(None); continue
@@ -69,10 +72,10 @@ def sprites(R, novos, apel):
         while i < len(L) - 1:                                      # um par nunca pula uma linha da grade: o corte em cima e embaixo e' por pares
             if L[i + 1][0] - L[i][0] > 16: L.insert(i, L[i])
             i += 2
-        assert len(cel) % 256 == 0; g = (len(L) + 1) // 2; lugar = cel; pag = len(cel) >> 8
+        assert len(cel) % 256 == 0; g = (len(L) + 1) // 2; lugar = cel; pag = (B_CEL - B_PAG << 8) + (len(cel) >> 8)
         if n >= N_QUADROS:
-            if not soltos: vagos.insert(0, [(B_CEL << 16) + len(cel), B_DIR << 16])
-            v = next(v for v in vagos if v[1] - v[0] >= g * 256); pag = (v[0] >> 8) - (B_CEL << 8); lugar = bytearray(); soltos.append((v[0], lugar)); v[0] += g * 256
+            if not soltos: vagos.insert(0, [(B_CEL << 16) + len(cel), fim])
+            v = next(v for v in vagos if v[1] - v[0] >= g * 256); pag = (v[0] >> 8) - (B_PAG << 8); lugar = bytearray(); soltos.append((v[0], lugar)); v[0] += g * 256
         reg += struct.pack('<BBHHH', len(L), g, a.shape[1], a.shape[0], pag)
         # cada celula em 2 palavras: P = dx + 256*dy, Q = 256*dy - dx (o SNES so soma ou subtrai da base)
         assert max(max(x, y) for y, x in L) < 256
@@ -97,15 +100,24 @@ def texto(T):
     return bytes(d), trio, b''.join(bytes([2 * a, 2 * b, 2 * c, 0]) for a, b, c in J['trios'])
 
 
+# retrato: pens 1-7 da camada de texto -> pens da paleta de sprite do personagem (iguais, ou a cor mais proxima)
+PEN_RETRATO = ((0, 3, 5, 6, 7, 8, 9, 10), (0, 2, 5, 6, 8, 9, 10, 11), (0, 2, 5, 6, 7, 8, 12, 13))
+
+
+def retratos(T): return b''.join(planos(np.array(m, np.uint8)[T[0x1A0 + 4 * p:0x1A4 + 4 * p]], 4).tobytes() for p, m in enumerate(PEN_RETRATO))
+
+
 def gera():
     R = Rom(); T = R.s16.tiles; blocos = []; defs = {}
     T4, novos, apel, remendos, dt = telas.gera(R, T, N_QUADROS); defs.update(dt)
+    assert N_QUADROS + len(novos) == tyris.NOVO; novos += tyris.quadros(R)
     t, vz = tiles(T); c, reg, idx, soltos = sprites(R, novos, apel); f, trio, trios = texto(T)
     blocos += [(B_TILES << 16, t), (B_CEL << 16, c)] + soltos
     t4, vz4 = tiles(T4); blocos += [(N_TILES, t4), (N_OPACO, opacos(T4)), (B_FONTE << 16 | 0x4000 + N_VAZIO, vz4)]; assert N_VAZIO == telas.TX0 & 0xFFF | 0x4000 and len(idx) <= 0x1000
+    assert N_QUADROS + len(novos) <= 0x500                               # FCACHE, em snes.asm, vai de $1200 a $16FF
     o = opacos(T); blocos += [(b << 16, o[i << 16:i + 1 << 16]) for i, b in enumerate(B_OPACO)] + [(DIST, distancias()), (CORT, cores())]
     assert len(reg) + 0x1000 < 0x10000 and len(c) <= (B_DIR - B_CEL) << 16
-    blocos += [(B_DIR << 16, idx), (B_DIR << 16 | 0x1000, reg), (B_FONTE << 16, f), (B_FONTE << 16 | 0x2000, trio), (B_FONTE << 16 | 0x2200, trios), (B_FONTE << 16 | 0x4000, vz)]
-    defs.update(BOPACO=B_OPACO[0], BOPACO3=B_OPACO[3], DIST=DIST, CORB=CORT, CORA=CORT + 512, BTILES=B_TILES, BCEL=B_CEL, SPRIDX=B_DIR << 16, SPRREG=B_DIR << 16 | 0x1000, FONTE=B_FONTE << 16, TRIOC=B_FONTE << 16 | 0x2000, TRIOS=B_FONTE << 16 | 0x2200, VAZIO=B_FONTE << 16 | 0x4000, NQUAD=N_QUADROS + len(novos), BTNOVO=N_TILES >> 16, BONOVO=N_OPACO >> 16)
+    blocos += [(B_DIR << 16, idx), (B_DIR << 16 | 0x1000, reg), (B_FONTE << 16, f), (B_FONTE << 16 | 0x2000, trio), (B_FONTE << 16 | 0x2200, trios), (B_FONTE << 16 | 0x3000, retratos(T)), (B_FONTE << 16 | 0x4000, vz)]
+    defs.update(BOPACO=B_OPACO[0], BOPACO3=B_OPACO[3], DIST=DIST, CORB=CORT, CORA=CORT + 512, BTILES=B_TILES, BCEL=B_PAG, SPRIDX=B_DIR << 16, SPRREG=B_DIR << 16 | 0x1000, FONTE=B_FONTE << 16, TRIOC=B_FONTE << 16 | 0x2000, TRIOS=B_FONTE << 16 | 0x2200, RETR=B_FONTE << 16 | 0x3000, VAZIO=B_FONTE << 16 | 0x4000, NQUAD=N_QUADROS + len(novos), BTNOVO=N_TILES >> 16, BONOVO=N_OPACO >> 16)
     print(f'graficos: tiles {len(t) >> 10} KB, celulas {len(c) >> 10} KB, registros {len(reg)} bytes')
     return blocos, defs, remendos
