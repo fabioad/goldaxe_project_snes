@@ -1,0 +1,20 @@
+# conteudo do jogo: nunca publicar
+/game/
+/port_snes/saida/
+/port_snes/dados/*.gz
+/extraido/
+*.zip
+*.7z
+*.sfc
+*.smc
+*.srm
+*.bin
+*.wav
+*.pcm
+
+# montadores (PVSnesLib) e arquivos de trabalho
+/lib/
+obj/
+__pycache__/
+*.pyc
+*.so
